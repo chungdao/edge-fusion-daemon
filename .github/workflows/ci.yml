@@ -33,6 +33,26 @@ jobs:
       - name: Test
         run: ctest --test-dir build --output-on-failure
 
+      # Runs the unit validator against a live daemon to exercise the UDP telemetry path.
+      # network/systemd are skipped: runners block ICMP and don't run the unit.
+      - name: Validate unit (UDP + memory)
+        run: |
+          ./build/edge_fusion_daemon > daemon.log 2>&1 &
+          pid=$!
+          sleep 3
+          status=0
+          deploy/validate_unit.sh --skip network,systemd || status=$?
+          kill -TERM "$pid"; wait "$pid" || true
+          exit $status
+
+  scripts:
+    name: Shell scripts
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: ShellCheck
+        run: shellcheck deploy/*.sh
+
   go:
     name: Go collector
     runs-on: ubuntu-24.04

@@ -20,7 +20,8 @@ edge-fusion-daemon/
 ├── CMakeLists.txt
 ├── Dockerfile
 ├── deploy/
-│   └── edge-fusion.service      # systemd unit with WatchdogSec & restart policies
+│   ├── edge-fusion.service      # systemd unit with WatchdogSec & restart policies
+│   └── validate_unit.sh         # Pre-shipment device readiness check
 ├── proto/
 │   └── telemetry.proto          # Protobuf schema for production gRPC/MQTT upgrade
 ├── src/
@@ -73,6 +74,35 @@ docker run --rm edge-fusion-daemon:latest
 ---
 
 ## Design Trade-Offs & Production Notes
+
+## Unit Provisioning & Pre-Shipment Validation
+
+Each hardware unit should pass `deploy/validate_unit.sh` after imaging and before it ships to a customer. Install and run it on the device:
+
+```bash
+sudo install -m 755 build/edge_fusion_daemon /usr/local/bin/
+sudo cp deploy/edge-fusion.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now edge-fusion.service
+
+sudo deploy/validate_unit.sh --report /var/log/edge-fusion/validation-$(hostname).txt
+```
+
+Or run it from a bench workstation without copying the script to the device:
+
+```bash
+ssh unit-042 'sudo FLEET_HOSTS="fleet.example.com" bash -s -- --strict' < deploy/validate_unit.sh
+```
+
+| Section   | What is checked |
+|-----------|-----------------|
+| `network` | IPv4 default route, link state, gateway ping, optional `PING_TARGETS`, DNS for `FLEET_HOSTS`, TCP connect to `FLEET_TCP_ENDPOINTS` (`host:port`) |
+| `memory`  | `/proc/meminfo` thresholds: `MemTotal`, `MemAvailable` (MB and %), swap usage, and headroom over the unit's `MemoryMax` |
+| `systemd` | Unit loaded, binary present, enabled at boot, `active (running)`, uptime, restart-loop detection (`NRestarts` sampled across a window longer than `WatchdogSec`), cgroup memory against `MemoryMax`, recent `err` journal entries |
+| `udp`     | Telemetry actually arriving on `127.0.0.1:9090`. If the Go collector is running, it checks that `/healthz` uptime moves forward between two reads. If not, it binds the port itself, captures a datagram, and checks the health packet fields and daemon RSS |
+
+The script exits `0` when the unit is ready, `1` if any check fails, and `2` on a usage error. `--strict` also fails on warnings, and `--skip network,udp` skips the listed sections. Thresholds are set with environment variables (`MIN_MEM_TOTAL_MB`, `MIN_MEM_AVAIL_MB`, `MIN_MEM_AVAIL_PCT`, `MAX_RESTARTS`, `MAX_DAEMON_RSS_KB`, `TELEMETRY_PORT`, …); see the top of the script. The report begins with the hostname, `machine-id`, kernel, and OS so it can be stored as the shipping record for that unit.
+
+---
 
 1. **Bounded Ring Buffers (`drop_oldest` vs. blocking):** On a real-time sensor pipeline, blocking a hardware driver thread causes hardware FIFO overflows. Dropping the oldest unprocessed frame while incrementing an atomic `dropped_frames` telemetry counter keeps latency predictable and exposes sensor/CPU saturation remotely.
 2. **Timestamp Alignment Window:** LiDAR and camera hardware clocks experience jitter. Matching frames within a configurable tolerance (`25 ms`) balances association accuracy against end-to-end pipeline latency.
