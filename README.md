@@ -1,5 +1,7 @@
 # edge-fusion-daemon
 
+[![CI](https://github.com/chungdao/edge-fusion-daemon/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/chungdao/edge-fusion-daemon/actions/workflows/ci.yml)
+
 A lightweight, production-oriented **C++17 Linux Edge Sensor-Fusion & Telemetry Daemon** paired with a **Go Fleet Telemetry Collector**.
 
 Built to demonstrate real-world edge systems engineering patterns:
