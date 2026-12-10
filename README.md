@@ -44,6 +44,46 @@ Built to demonstrate real-world edge systems engineering patterns:
 
 ---
 
+## Real-World Use Cases
+
+This repository is a reference implementation with simulated sensors. The design it models is used in production edge systems.
+
+### Primary scenario: stopped-vehicle detection on highways
+
+Highway, tunnel and smart-city operators mount sensor units on poles, gantries and tunnel walls to detect incidents automatically. A vehicle stopped in a live lane is one of the most dangerous situations on a highway, because following traffic often hits it from behind. The sooner the traffic management center knows, the sooner it can show warnings on overhead signs, close the lane or dispatch help.
+
+| In this repo | In a real deployment |
+|---|---|
+| LiDAR thread (10 Hz) | LiDAR or radar on the pole: accurate position and speed, works at night, but can't classify objects |
+| Camera thread (30 Hz) | Traffic camera running an object detector: knows "this is a vehicle", but is weak at range and speed |
+| Fusion (±25 ms, ≤2 m) | Combines both into "a vehicle at this position, not moving". Either sensor alone produces too many false alarms |
+| Stopped-vehicle alert | Incident alarm sent to the traffic management center |
+| Go collector + `/healthz` | Central system collecting alerts and unit health from hundreds of roadside units |
+| systemd watchdog | Units sit in roadside cabinets far from technicians, so a hung unit must recover on its own |
+| Drop-oldest ring buffers | Under CPU load, the system keeps the newest view of the road instead of building a backlog of stale frames |
+| `validate_unit.sh` | Every unit is checked before it ships, because fixing a misconfigured unit on a pole needs a site visit and a lift truck |
+
+### Other domains with the same pattern
+
+The same structure (several sensors, time alignment, fusion, alerts, and health reporting to a fleet) appears in:
+
+- **Autonomous vehicles and driver assistance:** LiDAR and camera fusion inside the vehicle under much tighter latency limits, with health reported to a fleet backend.
+- **Warehouse and factory robots:** mobile robots fusing LiDAR and cameras for obstacle detection, monitored by fleet software.
+- **Rail and level crossings:** detecting vehicles or obstacles stuck on the tracks.
+- **Ports, airports and mines:** tracking vehicles and equipment in restricted zones.
+- **Perimeter security:** confirming intrusions by cross-checking cameras against radar or LiDAR to cut false alarms.
+
+### Lifecycle of an edge device
+
+The repository covers each stage of a hardware unit's life in small form:
+
+1. **On the device:** the fusion daemon processes sensor data in real time.
+2. **Staying up in the field:** systemd and the watchdog restart the daemon automatically when it hangs or crashes.
+3. **Before shipping:** `validate_unit.sh` confirms each unit is ready and produces a shipping record.
+4. **After deployment:** the collector gives operators live alerts and health data.
+
+---
+
 ## Repository Structure
 
 ```text
@@ -185,3 +225,5 @@ curl -s http://<collector-host>:8080/healthz
 - **Collector address is hard-coded:** the daemon always sends telemetry to `127.0.0.1:9090`, so the collector must run on the same machine. A real fleet deployment needs a configurable remote endpoint.
 - **No encryption or authentication:** telemetry is plain JSON over UDP. `proto/telemetry.proto` describes the planned move to gRPC or MQTT over TLS.
 - **Single unit per collector:** the collector keeps only the most recent health packet and does not tell units apart.
+- **Frame-by-frame matching:** fusion pairs individual LiDAR and camera frames. A production system would add extrinsic calibration between the sensors, track objects over time, and attach a confidence score to each alert.
+- **No fleet management:** there are no unit identities or remote software updates.
