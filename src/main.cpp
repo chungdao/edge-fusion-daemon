@@ -1,8 +1,10 @@
 #include "fusion_engine.hpp"
 #include "ring_buffer.hpp"
+#include "sd_notify.hpp"
 #include "sensor_types.hpp"
 #include "sys_monitor.hpp"
 
+#include <algorithm>
 #include <arpa/inet.h>
 #include <atomic>
 #include <chrono>
@@ -28,6 +30,22 @@ std::int64_t now_ms() {
     using namespace std::chrono;
     return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
 }
+
+// Liveness of a worker thread: the thread stamps it every loop iteration and the
+// main loop withholds systemd watchdog pings if any worker stops stamping, so a
+// hung pipeline gets restarted rather than kept alive by a healthy main thread.
+struct Heartbeat {
+    const char* name;
+    std::atomic<std::int64_t> last_ms{now_ms()};
+
+    void beat() { last_ms.store(now_ms(), std::memory_order_relaxed); }
+    bool stale(std::int64_t now, std::int64_t threshold_ms) const {
+        return now - last_ms.load(std::memory_order_relaxed) > threshold_ms;
+    }
+};
+
+// Worker loops iterate every <=100 ms; 2 s without a beat means the thread is stuck.
+constexpr std::int64_t kStallThresholdMs = 2000;
 
 class UdpTelemetryClient {
 public:
@@ -74,6 +92,9 @@ int main() {
     UdpTelemetryClient telemetry("127.0.0.1", 9090);
 
     std::atomic<std::uint64_t> fused_total{0};
+    Heartbeat lidar_hb{"lidar"};
+    Heartbeat camera_hb{"camera"};
+    Heartbeat fusion_hb{"fusion"};
     const auto start_time = std::chrono::steady_clock::now();
 
     std::cout << "[edge-fusion] Starting daemon (Ctrl+C to stop)...\n";
@@ -85,6 +106,7 @@ int main() {
         std::uint64_t seq = 0;
 
         while (g_running.load(std::memory_order_relaxed)) {
+            lidar_hb.beat();
             ++seq;
             // Simulate a vehicle slowing down and stopping every 15th frame
             const bool simulate_stop = (seq % 15 == 0);
@@ -107,6 +129,7 @@ int main() {
         std::uint64_t seq = 0;
 
         while (g_running.load(std::memory_order_relaxed)) {
+            camera_hb.beat();
             ++seq;
             edge::CameraFrame frame{
                 seq,
@@ -126,6 +149,7 @@ int main() {
         std::optional<edge::CameraFrame> latest_cam;
 
         while (g_running.load(std::memory_order_relaxed)) {
+            fusion_hb.beat();
             auto lidar_opt = lidar_queue.pop_for(std::chrono::milliseconds(50));
             if (!lidar_opt) {
                 continue;
@@ -165,25 +189,73 @@ int main() {
         }
     });
 
-    // Device Health & Watchdog Telemetry Loop (1 Hz)
+    // systemd integration: WatchdogSec= arrives as $WATCHDOG_USEC. Ping at half the
+    // timeout (per sd_watchdog_enabled(3)), never slower than the 1 Hz health tick.
+    const auto watchdog_timeout = edge::sd_watchdog_timeout();
+    const bool watchdog_enabled = watchdog_timeout.count() > 0;
+    auto tick = std::chrono::milliseconds(1000);
+    if (watchdog_enabled) {
+        tick = std::clamp(std::chrono::duration_cast<std::chrono::milliseconds>(watchdog_timeout / 2),
+                          std::chrono::milliseconds(1), tick);
+        std::cout << "[edge-fusion] systemd watchdog enabled: timeout="
+                  << watchdog_timeout.count() / 1000 << "ms ping=" << tick.count() << "ms\n";
+    }
+    edge::sd_notify("READY=1\nSTATUS=Fusing LiDAR and camera streams");
+
+    // Device Health & Watchdog Loop (health telemetry at 1 Hz)
+    const Heartbeat* const workers[] = {&lidar_hb, &camera_hb, &fusion_hb};
+    const char* reported_stall = nullptr;
+    auto next_health = std::chrono::steady_clock::now() + std::chrono::seconds(1);
     while (g_running.load(std::memory_order_relaxed)) {
-        std::this_thread::sleep_for(std::chrono::seconds(1));
+        std::this_thread::sleep_for(tick);
         if (!g_running.load(std::memory_order_relaxed)) {
             break;
         }
+
+        if (watchdog_enabled) {
+            const auto now = now_ms();
+            const auto stalled = std::find_if(std::begin(workers), std::end(workers),
+                                              [now](const Heartbeat* hb) {
+                                                  return hb->stale(now, kStallThresholdMs);
+                                              });
+            if (stalled == std::end(workers)) {
+                edge::sd_notify("WATCHDOG=1");
+                reported_stall = nullptr;
+            } else if (reported_stall != (*stalled)->name) {
+                // Withhold the ping; systemd restarts the unit once WatchdogSec expires.
+                reported_stall = (*stalled)->name;
+                std::cerr << "[edge-fusion] " << reported_stall
+                          << " thread stalled; withholding watchdog ping\n";
+                edge::sd_notify(std::string("STATUS=Stalled: ") + reported_stall + " thread");
+            }
+        }
+
+        if (std::chrono::steady_clock::now() < next_health) {
+            continue;
+        }
+        next_health += std::chrono::seconds(1);
+
         const auto uptime = std::chrono::duration_cast<std::chrono::seconds>(
                                 std::chrono::steady_clock::now() - start_time)
                                 .count();
         const std::size_t rss_kb = edge::read_process_rss_kb();
+        const auto total = fused_total.load(std::memory_order_relaxed);
 
         std::ostringstream health;
         health << "{\"type\":\"health\",\"uptime_sec\":" << uptime
                << ",\"rss_kb\":" << rss_kb
                << ",\"lidar_dropped\":" << lidar_queue.dropped_count()
                << ",\"camera_dropped\":" << camera_queue.dropped_count()
-               << ",\"fused_total\":" << fused_total.load(std::memory_order_relaxed) << "}";
+               << ",\"fused_total\":" << total << "}";
         telemetry.send_json(health.str());
+
+        if (reported_stall == nullptr) {
+            edge::sd_notify("STATUS=Fusing: tracks=" + std::to_string(total) +
+                            " rss=" + std::to_string(rss_kb) + "KiB");
+        }
     }
+
+    edge::sd_notify("STOPPING=1");
 
     std::cout << "[edge-fusion] Shutting down gracefully...\n";
     lidar_queue.close();

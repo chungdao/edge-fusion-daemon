@@ -4,10 +4,12 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-Type=simple
+Type=notify
+NotifyAccess=main
 ExecStart=/usr/local/bin/edge_fusion_daemon
 Restart=always
 RestartSec=2
+# Daemon sends WATCHDOG=1 every WatchdogSec/2 while all worker threads are alive.
 WatchdogSec=10
 MemoryMax=256M
 StandardOutput=journal

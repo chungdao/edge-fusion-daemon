@@ -8,7 +8,7 @@ Built to demonstrate real-world edge systems engineering patterns:
 - **Deterministic Memory Management:** Bounded, thread-safe ring buffers (`RingBuffer<T>`) enforcing explicit backpressure and drop counters instead of unbounded heap growth.
 - **Asynchronous Multi-Sensor Ingestion:** Independent producer threads simulating LiDAR (10 Hz) and Camera (30 Hz) object detections with realistic jitter.
 - **Time-Synchronized Sensor Fusion:** Sliding time-window alignment (`±25 ms`) and spatial association (Euclidean distance) to fuse multi-modal detections and detect stopped-vehicle anomalies in active lanes.
-- **Linux Edge Observability & Lifecycle:** Native `/proc/self/statm` RSS memory tracking, frame-drop metrics, graceful `SIGINT`/`SIGTERM` shutdown, and a `systemd` watchdog service unit.
+- **Linux Edge Observability & Lifecycle:** Native `/proc/self/statm` RSS memory tracking, frame-drop metrics, graceful `SIGINT`/`SIGTERM` shutdown, and a `Type=notify` `systemd` unit whose watchdog pings (dependency-free `sd_notify`) are withheld if any worker thread stalls, so a hung pipeline is restarted automatically.
 - **Edge-to-Fleet Telemetry:** Low-overhead UDP telemetry streaming from C++ to a Go collector exposing a `/healthz` HTTP endpoint.
 
 ---
@@ -31,9 +31,11 @@ edge-fusion-daemon/
 │   ├── fusion_engine.cpp
 │   ├── sys_monitor.hpp          # Linux /proc RSS memory & uptime reader
 │   ├── sys_monitor.cpp
+│   ├── sd_notify.hpp            # Dependency-free systemd notify protocol (READY/WATCHDOG/STATUS)
+│   ├── sd_notify.cpp
 │   └── main.cpp                 # Signal handling, producer/consumer threads & UDP IPC
 ├── tests/
-│   └── fusion_test.cpp          # Unit tests for ring buffer, time-sync & fusion
+│   └── fusion_test.cpp          # Unit tests for ring buffer, time-sync, fusion & sd_notify
 └── go-collector/
     └── main.go                  # Go telemetry receiver & /healthz HTTP server
 ```
@@ -73,8 +75,6 @@ docker run --rm edge-fusion-daemon:latest
 
 ---
 
-## Design Trade-Offs & Production Notes
-
 ## Unit Provisioning & Pre-Shipment Validation
 
 Each hardware unit should pass `deploy/validate_unit.sh` after imaging and before it ships to a customer. Install and run it on the device:
@@ -103,6 +103,8 @@ ssh unit-042 'sudo FLEET_HOSTS="fleet.example.com" bash -s -- --strict' < deploy
 The script exits `0` when the unit is ready, `1` if any check fails, and `2` on a usage error. `--strict` also fails on warnings, and `--skip network,udp` skips the listed sections. Thresholds are set with environment variables (`MIN_MEM_TOTAL_MB`, `MIN_MEM_AVAIL_MB`, `MIN_MEM_AVAIL_PCT`, `MAX_RESTARTS`, `MAX_DAEMON_RSS_KB`, `TELEMETRY_PORT`, …); see the top of the script. The report begins with the hostname, `machine-id`, kernel, and OS so it can be stored as the shipping record for that unit.
 
 ---
+
+## Design Trade-Offs & Production Notes
 
 1. **Bounded Ring Buffers (`drop_oldest` vs. blocking):** On a real-time sensor pipeline, blocking a hardware driver thread causes hardware FIFO overflows. Dropping the oldest unprocessed frame while incrementing an atomic `dropped_frames` telemetry counter keeps latency predictable and exposes sensor/CPU saturation remotely.
 2. **Timestamp Alignment Window:** LiDAR and camera hardware clocks experience jitter. Matching frames within a configurable tolerance (`25 ms`) balances association accuracy against end-to-end pipeline latency.

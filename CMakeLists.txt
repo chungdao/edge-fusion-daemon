@@ -12,6 +12,7 @@ find_package(Threads REQUIRED)
 add_library(fusion_core
     src/fusion_engine.cpp
     src/sys_monitor.cpp
+    src/sd_notify.cpp
 )
 target_include_directories(fusion_core PUBLIC src)
 target_link_libraries(fusion_core PUBLIC Threads::Threads)
