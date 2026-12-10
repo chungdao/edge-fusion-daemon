@@ -26,4 +26,6 @@ add_executable(fusion_test
     tests/fusion_test.cpp
 )
 target_link_libraries(fusion_test PRIVATE fusion_core)
+# Tests use assert(); keep it active even in Release builds (which define NDEBUG).
+target_compile_options(fusion_test PRIVATE -UNDEBUG)
 add_test(NAME FusionUnitTests COMMAND fusion_test)
