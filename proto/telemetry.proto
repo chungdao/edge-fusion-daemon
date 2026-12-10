@@ -1,0 +1,24 @@
+syntax = "proto3";
+
+package invision.edge.v1;
+
+message FusedTrack {
+  int32 object_id = 1;
+  int64 fused_timestamp_ms = 2;
+  int64 sync_skew_ms = 3;
+  double x_meters = 4;
+  double y_meters = 5;
+  double speed_mps = 6;
+  double confidence = 7;
+  string label = 8;
+  bool stopped_vehicle_alert = 9;
+}
+
+message DeviceHealth {
+  int64 timestamp_ms = 1;
+  uint64 uptime_sec = 2;
+  uint64 rss_memory_kb = 3;
+  uint64 lidar_dropped = 4;
+  uint64 camera_dropped = 5;
+  uint64 fused_total = 6;
+}
